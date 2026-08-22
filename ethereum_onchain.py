@@ -24,6 +24,18 @@ from onchain_rpc import JSONRPCClient, RPCError  # noqa: F401  (re-exported)
 # 0x07a0...5e9 on 2026-07-21.
 REWARD_DATA_SELECTOR = '0x48e9c65e'
 
+# The Ethereum gauges embed this DelegationProxy address in their runtime
+# bytecode and call adjusted_balance_of(account) when checkpointing boost.  It
+# is deliberately not read from VotingEscrow: delegated veBoost is part of the
+# balance the gauge sees (and is material for aggregators such as StakeDAO).
+VEBOOST_PROXY = '0x8E0c00ed546602fD9927DF742bbAbF726D5B0d16'
+VOTING_ESCROW = '0x5f3b5DfEb7B28CDbD7FAba78963EE202a494e2A2'
+
+BALANCE_OF_SELECTOR = '0x70a08231'
+WORKING_BALANCES_SELECTOR = '0x13ecb1ca'
+TOTAL_SUPPLY_SELECTOR = '0x18160ddd'
+ADJUSTED_BALANCE_OF_SELECTOR = '0xbbf7408a'
+
 # LiquidityGauge Reward struct, in return order. Word 0 is the token address,
 # but some deployed gauges leave it zero (0x07a0...5e9 does), so decoding is
 # positional and word 0 is never used to validate the request.
@@ -105,6 +117,43 @@ class EthereumRPC:
             'rate_per_year': rate_per_second * SECONDS_PER_YEAR,
             'distributor': distributor,
             'active': is_stream_active(period_finish),
+        }
+
+    def get_gauge_boost(self, gauge_address: str, holder: str) -> Dict:
+        """Derive a holder's gauge boost and remaining full-boost capacity.
+
+        All quantities are raw 18-decimal token units.  ``headroom`` is kept
+        signed: a negative result is useful evidence that the holder is past
+        full-boost capacity and must never be clamped to zero.
+        """
+        if not gauge_address or not holder:
+            raise RPCError("gauge_address and holder are both required")
+
+        arg = holder[2:].lower().rjust(64, '0')
+        balance = self.client.call_uint(
+            gauge_address, BALANCE_OF_SELECTOR + arg)
+        working_balance = self.client.call_uint(
+            gauge_address, WORKING_BALANCES_SELECTOR + arg)
+        total_supply = self.client.call_uint(gauge_address, TOTAL_SUPPLY_SELECTOR)
+        adjusted_ve = self.client.call_uint(
+            VEBOOST_PROXY, ADJUSTED_BALANCE_OF_SELECTOR + arg)
+        ve_supply = self.client.call_uint(VOTING_ESCROW, TOTAL_SUPPLY_SELECTOR)
+
+        if balance <= 0 or ve_supply <= 0:
+            raise RPCError(
+                f"cannot derive gauge boost with balance={balance}, "
+                f"ve_supply={ve_supply}")
+
+        ve_share = adjusted_ve / ve_supply
+        return {
+            'balance': balance,
+            'working_balance': working_balance,
+            'total_supply': total_supply,
+            'adjusted_ve_balance': adjusted_ve,
+            've_supply': ve_supply,
+            've_share': ve_share,
+            'boost': working_balance / (0.4 * balance),
+            'headroom': ve_share * total_supply - balance,
         }
 
 

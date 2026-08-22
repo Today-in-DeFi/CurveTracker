@@ -90,12 +90,14 @@ The JSON file contains:
       {
         "name": "reUSD",
         "amount": 40850000.0,
-        "price": 1.0012
+        "price": 1.0012,
+        "address": "0x57aB1E0003F623289CD798B1824Be09a793e4Bec"
       },
       {
         "name": "scrvUSD",
         "amount": 12920000.0,
-        "price": 1.0005
+        "price": 1.0005,
+        "address": "0x0655977FEb2f289A4aB78af67BAB0d17aAb84367"
       }
     ]
   },

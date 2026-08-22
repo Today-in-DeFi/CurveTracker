@@ -81,8 +81,12 @@ def check_pool_sanity(pool, previous_snapshot: Optional[Dict] = None) -> List[st
     _check_number("beefy_tvl", pool.beefy_tvl, MAX_PLAUSIBLE_TVL)
     _check_number("convex_tvl", pool.convex_tvl, MAX_PLAUSIBLE_TVL)
     _check_number("stakedao_apy", pool.stakedao_apy, MAX_PLAUSIBLE_APY, allow_negative=True)
+    _check_number("stakedao_boost_headroom_usd", pool.stakedao_boost_headroom_usd,
+                  MAX_PLAUSIBLE_TVL, allow_negative=True)
     _check_number("beefy_apy", pool.beefy_apy, MAX_PLAUSIBLE_APY, allow_negative=True)
     _check_number("convex_apy", pool.convex_apy, MAX_PLAUSIBLE_APY, allow_negative=True)
+    _check_number("convex_boost_headroom_usd", pool.convex_boost_headroom_usd,
+                  MAX_PLAUSIBLE_TVL, allow_negative=True)
 
     # The outage signature: upstream returns nothing, every field coalesces
     # to 0, and a pool that had real TVL an hour ago reads as exactly zero.
@@ -266,12 +270,17 @@ class CurveDataExporter:
                     "apy": round(pool.stakedao_apy, 2),
                     "tvl": round(pool.stakedao_tvl, 2) if pool.stakedao_tvl else None,
                     "boost": round(pool.stakedao_boost, 2) if pool.stakedao_boost else None,
+                    "boost_headroom_usd": round(pool.stakedao_boost_headroom_usd, 2)
+                    if pool.stakedao_boost_headroom_usd is not None else None,
                     "fees": pool.stakedao_fees
                 }
                 # Flat fields for consumers that expect top-level keys
                 pool_data["latest"]["stakedao_vault_apy"] = round(pool.stakedao_apy, 2)
                 pool_data["latest"]["stakedao_tvl"] = round(pool.stakedao_tvl, 2) if pool.stakedao_tvl else None
                 pool_data["latest"]["stakedao_boost"] = round(pool.stakedao_boost, 2) if pool.stakedao_boost else None
+                pool_data["latest"]["stakedao_boost_headroom_usd"] = (
+                    round(pool.stakedao_boost_headroom_usd, 2)
+                    if pool.stakedao_boost_headroom_usd is not None else None)
 
             # Add Beefy data if available
             if pool.beefy_apy is not None:
@@ -289,11 +298,18 @@ class CurveDataExporter:
                 pool_data["latest"]["convex"] = {
                     "apy": round(pool.convex_apy, 2),
                     "tvl": round(pool.convex_tvl, 2) if pool.convex_tvl else None,
-                    "pool_id": pool.convex_pool_id
+                    "pool_id": pool.convex_pool_id,
+                    "boost": round(pool.convex_boost, 2) if pool.convex_boost else None,
+                    "boost_headroom_usd": round(pool.convex_boost_headroom_usd, 2)
+                    if pool.convex_boost_headroom_usd is not None else None
                 }
                 # Flat fields for consumers that expect top-level keys
                 pool_data["latest"]["convex_apy"] = round(pool.convex_apy, 2)
                 pool_data["latest"]["convex_tvl"] = round(pool.convex_tvl, 2) if pool.convex_tvl else None
+                pool_data["latest"]["convex_boost"] = round(pool.convex_boost, 2) if pool.convex_boost else None
+                pool_data["latest"]["convex_boost_headroom_usd"] = (
+                    round(pool.convex_boost_headroom_usd, 2)
+                    if pool.convex_boost_headroom_usd is not None else None)
 
             # Add coin details if available
             if pool.coin_amounts and pool.coin_prices:
@@ -303,7 +319,9 @@ class CurveDataExporter:
                         coin_details.append({
                             "name": coin,
                             "amount": round(pool.coin_amounts[i], 2),
-                            "price": round(pool.coin_prices[i], 4)
+                            "price": round(pool.coin_prices[i], 4),
+                            "address": (pool.coin_addresses[i]
+                                        if i < len(pool.coin_addresses) else None)
                         })
                 if coin_details:
                     pool_data["latest"]["coin_details"] = coin_details
@@ -592,6 +610,9 @@ class CurveDataExporter:
                     snapshot["stakedao_tvl"] = round(pool.stakedao_tvl, 2)
                 if pool.stakedao_boost is not None:
                     snapshot["stakedao_boost"] = round(pool.stakedao_boost, 2)
+                if pool.stakedao_boost_headroom_usd is not None:
+                    snapshot["stakedao_boost_headroom_usd"] = round(
+                        pool.stakedao_boost_headroom_usd, 2)
 
             if pool.beefy_apy is not None:
                 snapshot["beefy_apy"] = round(pool.beefy_apy, 2)
@@ -602,6 +623,11 @@ class CurveDataExporter:
                 snapshot["convex_apy"] = round(pool.convex_apy, 2)
                 if pool.convex_tvl is not None:
                     snapshot["convex_tvl"] = round(pool.convex_tvl, 2)
+                if pool.convex_boost is not None:
+                    snapshot["convex_boost"] = round(pool.convex_boost, 2)
+                if pool.convex_boost_headroom_usd is not None:
+                    snapshot["convex_boost_headroom_usd"] = round(
+                        pool.convex_boost_headroom_usd, 2)
 
             # Append snapshot
             history["pools"][pool_id]["snapshots"].append(snapshot)

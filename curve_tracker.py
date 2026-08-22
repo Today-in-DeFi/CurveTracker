@@ -63,10 +63,14 @@ class PoolData:
     crv_rewards_future_apy: Optional[Union[float, List[float]]] = None
     coin_amounts: List[float] = field(default_factory=list)  # Individual coin amounts
     coin_prices: List[float] = field(default_factory=list)   # Individual coin prices
+    coin_addresses: List[Optional[str]] = field(default_factory=list)
     # StakeDAO fields
     stakedao_apy: Optional[float] = None
     stakedao_tvl: Optional[float] = None
     stakedao_boost: Optional[float] = None
+    # USD capacity remaining before StakeDAO's gauge boost starts to decay.
+    # Negative means the locker is already past full-boost capacity.
+    stakedao_boost_headroom_usd: Optional[float] = None
     # Platform fee as a percentage (e.g. 16.5), derived not reported.
     stakedao_fees: Optional[float] = None
     # Beefy fields
@@ -78,6 +82,8 @@ class PoolData:
     convex_apy: Optional[float] = None
     convex_tvl: Optional[float] = None
     convex_pool_id: Optional[int] = None
+    convex_boost: Optional[float] = None
+    convex_boost_headroom_usd: Optional[float] = None
 
 
 # Network defaults shared by every upstream JSON API. Without a timeout a
@@ -432,6 +438,9 @@ class ConvexAPI(JSONAPIClient):
 
 
 class CurveTracker:
+    STAKEDAO_LOCKER = '0x52f541764E6e90eeBc5c21Ff570De0e2D63766B6'
+    CONVEX_VOTER = '0x989AEb4d175e16225E39E87d0D97A3360524AD80'
+
     def __init__(self, enable_stakedao: bool = False, enable_beefy: bool = False,
                  enable_convex: bool = False, enable_gauge_rpc: bool = True):
         self.api = CurveAPI()
@@ -661,7 +670,9 @@ class CurveTracker:
             if isinstance(gauge_info, dict):
                 gauge_pool_address = gauge_info.get('swap', '').lower()
                 if gauge_pool_address == pool_address_lower:
-                    return gauge_info
+                    result = dict(gauge_info)
+                    result['_gauge_address'] = gauge_address
+                    return result
 
         return {}
 
@@ -740,6 +751,30 @@ class CurveTracker:
         if not 0 <= fee_pct < 100:
             return None
         return round(fee_pct, 2)
+
+    def _derive_gauge_boost(self, gauge: str, holder: str) -> Optional[Dict]:
+        """Read boost and signed headroom from the gauge and veBoost proxy."""
+        if not self.enable_gauge_rpc or not gauge or not holder:
+            return None
+
+        from ethereum_onchain import RPCError, get_rpc
+
+        try:
+            return get_rpc().get_gauge_boost(gauge, holder)
+        except RPCError as e:
+            print(f"⚠️  Gauge boost read failed for {holder} on {gauge}: {e}")
+            self._gauge_rpc_degraded = True
+            return None
+
+    @staticmethod
+    def _headroom_usd(derived: Optional[Dict], tvl: Optional[float]) -> Optional[float]:
+        """Convert signed gauge-share headroom using the holder's TVL/share."""
+        if not derived or tvl is None:
+            return None
+        balance = derived.get('balance')
+        if not balance:
+            return None
+        return derived['headroom'] * tvl / balance
 
     def _get_manual_stakedao_data(self, chain: str, pool_address: str) -> Dict:
         """Get manually configured StakeDAO data for pools not in API"""
@@ -987,6 +1022,7 @@ class CurveTracker:
         eth_amounts = []
         coin_amounts = []
         coin_prices = []
+        coin_addresses = []
         if 'coins' in pool:
             total_usd_value = 0
             coin_values = []
@@ -1014,6 +1050,7 @@ class CurveTracker:
                     # Store individual amounts and prices
                     coin_amounts.append(readable_balance)
                     coin_prices.append(price)
+                    coin_addresses.append(coin.get('address'))
 
                     # Store ETH amounts (always store, will be filtered later if needed)
                     eth_amounts.append(f"{symbol}: {readable_balance:.4f}")
@@ -1032,7 +1069,9 @@ class CurveTracker:
         stakedao_apy = None
         stakedao_tvl = None
         stakedao_boost = None
+        stakedao_boost_headroom_usd = None
         stakedao_fees = None
+        stakedao_data = {}
 
         if self.stakedao_api and (stakedao_enabled if stakedao_enabled is not None else True):
             stakedao_data = self.get_stakedao_data(chain, pool_address)
@@ -1053,8 +1092,16 @@ class CurveTracker:
                 # Extract TVL
                 stakedao_tvl = stakedao_data.get('tvl')
 
-                # Extract boost
-                stakedao_boost = apr_data.get('boost')
+                # Derive boost from the same gauge state that determines CRV
+                # emissions.  The gauge uses delegation-adjusted veCRV via
+                # VEBOOST_PROXY, not the locker's raw VotingEscrow balance.
+                gauge = (stakedao_data.get('gaugeAddress') or
+                         (stakedao_data.get('gauge') or {}).get('address'))
+                derived = self._derive_gauge_boost(gauge, self.STAKEDAO_LOCKER)
+                if derived:
+                    stakedao_boost = derived['boost']
+                    stakedao_boost_headroom_usd = self._headroom_usd(
+                        derived, stakedao_tvl)
 
                 # The StakeDAO API exposes no 'fees' key, so derive the platform
                 # fee instead. Reported CRV APR is already NET of it, while
@@ -1121,6 +1168,8 @@ class CurveTracker:
         convex_apy = None
         convex_tvl = None
         convex_pool_id = None
+        convex_boost = None
+        convex_boost_headroom_usd = None
 
         if self.convex_api and (convex_enabled if convex_enabled is not None else True):
             convex_data = self.get_convex_pool_data(pool_address)
@@ -1128,6 +1177,19 @@ class CurveTracker:
                 convex_apy = convex_data.get('apy')
                 convex_tvl = convex_data.get('tvl')
                 convex_pool_id = convex_data.get('pool_id')
+                # Prefer StakeDAO's exact lending-gauge mapping, with Curve's
+                # getAllGauges map as the general fallback.
+                gauge = gauge_data.get('_gauge_address') if gauge_data else None
+                if stakedao_data:
+                    gauge = (stakedao_data.get('gaugeAddress') or
+                             (stakedao_data.get('gauge') or {}).get('address') or
+                             gauge)
+                if gauge:
+                    derived = self._derive_gauge_boost(gauge, self.CONVEX_VOTER)
+                    if derived:
+                        convex_boost = derived['boost']
+                        convex_boost_headroom_usd = self._headroom_usd(
+                            derived, convex_tvl)
 
         return PoolData(
             name=pool.get('name', 'Unknown'),
@@ -1143,9 +1205,11 @@ class CurveTracker:
             eth_amounts=eth_amounts,
             coin_amounts=coin_amounts,
             coin_prices=coin_prices,
+            coin_addresses=coin_addresses,
             stakedao_apy=stakedao_apy,
             stakedao_tvl=stakedao_tvl,
             stakedao_boost=stakedao_boost,
+            stakedao_boost_headroom_usd=stakedao_boost_headroom_usd,
             stakedao_fees=stakedao_fees,
             beefy_apy=beefy_apy,
             beefy_boost=beefy_boost,
@@ -1153,7 +1217,9 @@ class CurveTracker:
             beefy_vault_id=beefy_vault_id,
             convex_apy=convex_apy,
             convex_tvl=convex_tvl,
-            convex_pool_id=convex_pool_id
+            convex_pool_id=convex_pool_id,
+            convex_boost=convex_boost,
+            convex_boost_headroom_usd=convex_boost_headroom_usd
         )
     
     def track_pools(self, pools: List[Dict[str, str]]) -> List[PoolData]:

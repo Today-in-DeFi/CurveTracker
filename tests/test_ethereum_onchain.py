@@ -8,7 +8,13 @@ rather than returning a zero that would read as "expired in 1970".
 import pytest
 
 from ethereum_onchain import (
+    ADJUSTED_BALANCE_OF_SELECTOR,
+    BALANCE_OF_SELECTOR,
     REWARD_DATA_SELECTOR,
+    TOTAL_SUPPLY_SELECTOR,
+    VEBOOST_PROXY,
+    VOTING_ESCROW,
+    WORKING_BALANCES_SELECTOR,
     EthereumRPC,
     RPCError,
     _split_words,
@@ -149,3 +155,36 @@ class TestRequestShape:
         assert seen['data'].startswith(REWARD_DATA_SELECTOR)
         assert seen['data'].endswith('6440f144b7e50d6a8439336510312d2f54beb01d')
         assert len(seen['data']) == len(REWARD_DATA_SELECTOR) + 64
+
+
+class TestGaugeBoost:
+    HOLDER = '0x52f541764E6e90eeBc5c21Ff570De0e2D63766B6'
+    GAUGE = '0x02385a45868ad548C00609701b35fC4488199DD9'
+
+    def test_uses_delegation_adjusted_ve_and_preserves_negative_headroom(
+            self, monkeypatch):
+        rpc = EthereumRPC(rpc_urls=['http://a'])
+        values = {
+            (self.GAUGE, BALANCE_OF_SELECTOR): 80,
+            (self.GAUGE, WORKING_BALANCES_SELECTOR): 48,
+            (self.GAUGE, TOTAL_SUPPLY_SELECTOR): 300,
+            (VEBOOST_PROXY, ADJUSTED_BALANCE_OF_SELECTOR): 20,
+            (VOTING_ESCROW, TOTAL_SUPPLY_SELECTOR): 100,
+        }
+
+        def fake_call_uint(to, data):
+            return values[(to, data[:10])]
+
+        monkeypatch.setattr(rpc.client, 'call_uint', fake_call_uint)
+        derived = rpc.get_gauge_boost(self.GAUGE, self.HOLDER)
+
+        assert derived['boost'] == pytest.approx(1.5)
+        assert derived['ve_share'] == pytest.approx(0.2)
+        # 20% * 300 - 80: negative is meaningful and must not be clamped.
+        assert derived['headroom'] == pytest.approx(-20)
+
+    def test_zero_holder_balance_refuses_to_invent_a_boost(self, monkeypatch):
+        rpc = EthereumRPC(rpc_urls=['http://a'])
+        monkeypatch.setattr(rpc.client, 'call_uint', lambda to, data: 0)
+        with pytest.raises(RPCError):
+            rpc.get_gauge_boost(self.GAUGE, self.HOLDER)
