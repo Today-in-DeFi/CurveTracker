@@ -484,7 +484,7 @@ class CurveTracker:
         if chain.lower() != 'ethereum':
             return rewards
 
-        from ethereum_onchain import RPCError, get_rpc
+        from ethereum_onchain import RPCError, RPCTransportError, get_rpc
 
         rpc = get_rpc()
         for reward in rewards:
@@ -497,9 +497,14 @@ class CurveTracker:
             if key not in self._reward_data_cache:
                 try:
                     self._reward_data_cache[key] = rpc.get_reward_data(gauge, token)
-                except RPCError as e:
+                except RPCTransportError as e:
                     print(f"⚠️  Gauge reward read failed for {reward['token']}: {e}")
                     self._gauge_rpc_degraded = True
+                    self._reward_data_cache[key] = None
+                except RPCError as e:
+                    # The endpoint answered: this is a gauge/ABI/config issue,
+                    # not evidence that Ethereum RPC is unavailable.
+                    print(f"⚠️  Gauge reward contract read failed for {reward['token']}: {e}")
                     self._reward_data_cache[key] = None
 
             data = self._reward_data_cache[key]
@@ -752,18 +757,26 @@ class CurveTracker:
             return None
         return round(fee_pct, 2)
 
-    def _derive_gauge_boost(self, gauge: str, holder: str) -> Optional[Dict]:
+    def _derive_gauge_boost(self, chain: str, gauge: str,
+                            holder: str) -> Optional[Dict]:
         """Read boost and signed headroom from the gauge and veBoost proxy."""
-        if not self.enable_gauge_rpc or not gauge or not holder:
+        # VEBOOST_PROXY and VOTING_ESCROW below are Ethereum contracts. Using
+        # them for a same-looking address on another chain is a wrong-chain
+        # contract call, not an Ethereum RPC outage.
+        if (not self.enable_gauge_rpc or chain.lower() != 'ethereum' or
+                not gauge or not holder):
             return None
 
-        from ethereum_onchain import RPCError, get_rpc
+        from ethereum_onchain import RPCError, RPCTransportError, get_rpc
 
         try:
             return get_rpc().get_gauge_boost(gauge, holder)
-        except RPCError as e:
+        except RPCTransportError as e:
             print(f"⚠️  Gauge boost read failed for {holder} on {gauge}: {e}")
             self._gauge_rpc_degraded = True
+            return None
+        except RPCError as e:
+            print(f"⚠️  Gauge boost contract read failed for {holder} on {gauge}: {e}")
             return None
 
     @staticmethod
@@ -1097,7 +1110,8 @@ class CurveTracker:
                 # VEBOOST_PROXY, not the locker's raw VotingEscrow balance.
                 gauge = (stakedao_data.get('gaugeAddress') or
                          (stakedao_data.get('gauge') or {}).get('address'))
-                derived = self._derive_gauge_boost(gauge, self.STAKEDAO_LOCKER)
+                derived = self._derive_gauge_boost(
+                    chain, gauge, self.STAKEDAO_LOCKER)
                 if derived:
                     stakedao_boost = derived['boost']
                     stakedao_boost_headroom_usd = self._headroom_usd(
@@ -1185,7 +1199,8 @@ class CurveTracker:
                              (stakedao_data.get('gauge') or {}).get('address') or
                              gauge)
                 if gauge:
-                    derived = self._derive_gauge_boost(gauge, self.CONVEX_VOTER)
+                    derived = self._derive_gauge_boost(
+                        chain, gauge, self.CONVEX_VOTER)
                     if derived:
                         convex_boost = derived['boost']
                         convex_boost_headroom_usd = self._headroom_usd(

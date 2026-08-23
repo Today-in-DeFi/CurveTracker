@@ -16,7 +16,9 @@ from ethereum_onchain import (
     VOTING_ESCROW,
     WORKING_BALANCES_SELECTOR,
     EthereumRPC,
+    ContractCallError,
     RPCError,
+    RPCTransportError,
     _split_words,
     _to_iso,
     is_stream_active,
@@ -92,21 +94,21 @@ class TestFailsLoudly:
         rpc = EthereumRPC(rpc_urls=['http://a', 'http://b'])
         monkeypatch.setattr(rpc.session, 'post',
                             lambda *a, **k: (_ for _ in ()).throw(OSError('down')))
-        with pytest.raises(RPCError):
+        with pytest.raises(RPCTransportError):
             rpc.get_reward_data('0xgauge', '0xtoken')
 
     def test_rpc_error_payload_raises(self, monkeypatch):
         rpc = EthereumRPC(rpc_urls=['http://a'])
         monkeypatch.setattr(rpc.session, 'post',
                             lambda *a, **k: FakeResponse({'error': {'message': 'nope'}}))
-        with pytest.raises(RPCError):
+        with pytest.raises(ContractCallError):
             rpc.get_reward_data('0xgauge', '0xtoken')
 
     def test_empty_result_raises_rather_than_zeroing(self, monkeypatch):
         rpc = EthereumRPC(rpc_urls=['http://a'])
         monkeypatch.setattr(rpc.session, 'post',
                             lambda *a, **k: FakeResponse({'result': '0x'}))
-        with pytest.raises(RPCError):
+        with pytest.raises(ContractCallError):
             rpc.get_reward_data('0xgauge', '0xtoken')
 
     def test_short_return_raises(self, monkeypatch):
@@ -183,8 +185,14 @@ class TestGaugeBoost:
         # 20% * 300 - 80: negative is meaningful and must not be clamped.
         assert derived['headroom'] == pytest.approx(-20)
 
-    def test_zero_holder_balance_refuses_to_invent_a_boost(self, monkeypatch):
+    def test_zero_holder_balance_has_no_boost_without_failing(self, monkeypatch):
         rpc = EthereumRPC(rpc_urls=['http://a'])
-        monkeypatch.setattr(rpc.client, 'call_uint', lambda to, data: 0)
-        with pytest.raises(RPCError):
-            rpc.get_gauge_boost(self.GAUGE, self.HOLDER)
+        calls = []
+
+        def zero_balance(to, data):
+            calls.append((to, data))
+            return 0
+
+        monkeypatch.setattr(rpc.client, 'call_uint', zero_balance)
+        assert rpc.get_gauge_boost(self.GAUGE, self.HOLDER) is None
+        assert len(calls) == 1

@@ -10,9 +10,10 @@ zero, so nothing downstream rejected it, and the sanity gate's zero-drop rule
 passed it through. That is the plausible-looking-wrong-value failure this repo
 keeps hitting, and a sentinel return is how it gets in.
 
-Callers are expected to let RPCError propagate, or catch it and record the
-source as degraded. They must never substitute a placeholder for a value they
-could not read.
+Callers are expected to let RPCError propagate. They should mark a source
+degraded only for RPCTransportError; ContractCallError means an endpoint
+answered but the target/ABI did not. They must never substitute a placeholder
+for a value they could not read.
 """
 
 from typing import List, Optional, Sequence
@@ -24,6 +25,14 @@ DEFAULT_TIMEOUT = 15
 
 class RPCError(RuntimeError):
     """An on-chain read did not complete. Never carries a substitute value."""
+
+
+class RPCTransportError(RPCError):
+    """No configured endpoint returned a JSON-RPC response."""
+
+
+class ContractCallError(RPCError):
+    """An endpoint answered, but the target contract could not answer the call."""
 
 
 class JSONRPCClient:
@@ -40,7 +49,7 @@ class JSONRPCClient:
         self.session.headers.update({'Content-Type': 'application/json'})
 
     def call(self, to: str, data: str) -> str:
-        """eth_call returning raw hex. Raises RPCError if no endpoint answers."""
+        """eth_call returning raw hex, with transport and contract failures split."""
         payload = {
             'jsonrpc': '2.0',
             'method': 'eth_call',
@@ -48,31 +57,35 @@ class JSONRPCClient:
             'id': 1,
         }
 
-        errors = []
+        transport_errors = []
+        contract_errors = []
         for url in self.rpc_urls:
             try:
                 response = self.session.post(url, json=payload, timeout=self.timeout)
                 response.raise_for_status()
                 body = response.json()
             except Exception as e:
-                errors.append(f"{url}: {e}")
+                transport_errors.append(f"{url}: {e}")
                 continue
 
             if 'error' in body:
-                errors.append(f"{url}: {body['error']}")
+                contract_errors.append(f"{url}: {body['error']}")
                 continue
 
             result = body.get('result')
             if not result or result == '0x':
                 # An empty return means the call reverted or the method does
                 # not exist -- not a contract reporting zero.
-                errors.append(f"{url}: empty result")
+                contract_errors.append(f"{url}: empty result")
                 continue
 
             return result
 
-        raise RPCError(f"{self.label} eth_call to {to} failed on all endpoints: "
-                       f"{'; '.join(errors)}")
+        errors = contract_errors + transport_errors
+        error_type = ContractCallError if contract_errors else RPCTransportError
+        raise error_type(
+            f"{self.label} eth_call to {to} failed on all endpoints: "
+            f"{'; '.join(errors)}")
 
     def call_uint(self, to: str, data: str) -> int:
         """eth_call decoded as a single uint256."""

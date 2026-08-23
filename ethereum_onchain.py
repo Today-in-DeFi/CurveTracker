@@ -8,16 +8,20 @@ the rate; this module reads it directly.
 Unlike plasma_onchain / monad_onchain, `_rpc_call` here **raises** on failure
 rather than returning a zero sentinel. A silently-zeroed period_finish would
 read as "this stream expired in 1970", which is exactly the plausible-looking
-wrong value this repo keeps getting bitten by. Callers are expected to catch,
-record the source as degraded, and omit the field -- never to substitute a
-placeholder.
+wrong value this repo keeps getting bitten by. Callers omit the field and mark
+the source degraded only when the transport, rather than the contract, failed.
 """
 
 import os
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-from onchain_rpc import JSONRPCClient, RPCError  # noqa: F401  (re-exported)
+from onchain_rpc import (  # noqa: F401  (re-exported)
+    ContractCallError,
+    JSONRPCClient,
+    RPCError,
+    RPCTransportError,
+)
 
 # keccak("reward_data(address)")[:4]. Hardcoded rather than derived so the
 # module needs no eth_utils/web3 dependency; verified live against gauge
@@ -119,7 +123,8 @@ class EthereumRPC:
             'active': is_stream_active(period_finish),
         }
 
-    def get_gauge_boost(self, gauge_address: str, holder: str) -> Dict:
+    def get_gauge_boost(self, gauge_address: str,
+                        holder: str) -> Optional[Dict]:
         """Derive a holder's gauge boost and remaining full-boost capacity.
 
         All quantities are raw 18-decimal token units.  ``headroom`` is kept
@@ -132,6 +137,11 @@ class EthereumRPC:
         arg = holder[2:].lower().rjust(64, '0')
         balance = self.client.call_uint(
             gauge_address, BALANCE_OF_SELECTOR + arg)
+        # A holder that exited has no boost to derive. Stop here so unrelated
+        # gauge/proxy reads cannot turn that ordinary state into a failure.
+        if balance <= 0:
+            return None
+
         working_balance = self.client.call_uint(
             gauge_address, WORKING_BALANCES_SELECTOR + arg)
         total_supply = self.client.call_uint(gauge_address, TOTAL_SUPPLY_SELECTOR)
@@ -139,10 +149,9 @@ class EthereumRPC:
             VEBOOST_PROXY, ADJUSTED_BALANCE_OF_SELECTOR + arg)
         ve_supply = self.client.call_uint(VOTING_ESCROW, TOTAL_SUPPLY_SELECTOR)
 
-        if balance <= 0 or ve_supply <= 0:
-            raise RPCError(
-                f"cannot derive gauge boost with balance={balance}, "
-                f"ve_supply={ve_supply}")
+        if ve_supply <= 0:
+            raise ContractCallError(
+                f"cannot derive gauge boost with ve_supply={ve_supply}")
 
         ve_share = adjusted_ve / ve_supply
         return {
