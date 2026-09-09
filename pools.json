@@ -52,14 +52,6 @@
       "convex_enabled": true
     },
     {
-      "chain": "ethereum",
-      "pool": "0x98E9599dab3A936C35DE48E13E026Ef4eA20B5e6",
-      "comment": "frxUSD/USDf",
-      "stakedao_enabled": true,
-      "beefy_enabled": true,
-      "convex_enabled": true
-    },
-    {
       "chain": "fraxtal",
       "pool": "0x15d1ed4418dA1F268bCAd5BA7c8d06BB3c3081eD",
       "comment": "frxUSD/FXB 2027",
