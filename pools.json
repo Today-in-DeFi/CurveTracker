@@ -196,11 +196,20 @@
     {
       "chain": "ethereum",
       "pool": "0x68e392E7875CC23806a8bBC5b1A5D53a366C2C7E",
-      "comment": "frxUSD/sGHO (Delta Neutral)",
+      "comment": "frxUSD/sGHO (TID USD Farming via Convex, entered 2026-09-22; Delta Neutral exited 2026-09-25 - keep tracked)",
       "stakedao_enabled": true,
       "beefy_enabled": false,
       "convex_enabled": true,
       "stakedao_vault": "0xE97Bec023bdFc2F331e19A3799db658D72632eA2"
+    },
+    {
+      "chain": "ethereum",
+      "pool": "0x104d6a1b97a6cef88d905d7b865a378d90be932a",
+      "comment": "frxUSD/DUSD (Delta Neutral, entered 2026-09-25)",
+      "stakedao_enabled": true,
+      "beefy_enabled": false,
+      "convex_enabled": true,
+      "stakedao_vault": "0x6ea128d83bc4223a0d1e6e475cee85998acb6337"
     }
   ]
 }
