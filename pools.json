@@ -210,6 +210,22 @@
       "beefy_enabled": false,
       "convex_enabled": true,
       "stakedao_vault": "0x6ea128d83bc4223a0d1e6e475cee85998acb6337"
+    },
+    {
+      "chain": "ethereum",
+      "pool": "0xb6e4821c6fcabe32f5f452dfd3ef20ce2a3a48e2",
+      "comment": "fxSAVE/scrvUSD (underlying Curve LP for Convex f(x) pool 40; wrapper yield tracked separately)",
+      "stakedao_enabled": false,
+      "beefy_enabled": false,
+      "convex_enabled": false
+    },
+    {
+      "chain": "ethereum",
+      "pool": "0x91285c4fc766fff6f3acafeec7a0423275257fae",
+      "comment": "eUSD/crvUSD (underlying Curve LP for Convex Booster pid 293; wrapper yield tracked separately)",
+      "stakedao_enabled": false,
+      "beefy_enabled": false,
+      "convex_enabled": false
     }
   ]
 }
