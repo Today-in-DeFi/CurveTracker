@@ -24,4 +24,5 @@ def test_fxsave_pool_is_selected_without_generic_yield_integrations():
         "stakedao_enabled": False,
         "beefy_enabled": False,
         "convex_enabled": False,
+        "convex_fx_enabled": True,
     }]

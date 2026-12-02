@@ -217,7 +217,8 @@
       "comment": "fxSAVE/scrvUSD (underlying Curve LP for Convex f(x) pool 40; wrapper yield tracked separately)",
       "stakedao_enabled": false,
       "beefy_enabled": false,
-      "convex_enabled": false
+      "convex_enabled": false,
+      "convex_fx_enabled": true
     },
     {
       "chain": "ethereum",

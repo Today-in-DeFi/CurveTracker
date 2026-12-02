@@ -311,6 +311,11 @@ class CurveDataExporter:
                     round(pool.convex_boost_headroom_usd, 2)
                     if pool.convex_boost_headroom_usd is not None else None)
 
+            # f(x) publishes a forward reward APR range, not an ordinary
+            # Convex aggregate APY. Base yield and claimables remain separate.
+            if pool.convex_fx_enabled or pool.convex_fx is not None:
+                pool_data["latest"]["convex_fx"] = pool.convex_fx
+
             # Add coin details if available
             if pool.coin_amounts and pool.coin_prices:
                 coin_details = []
@@ -628,6 +633,19 @@ class CurveDataExporter:
                 if pool.convex_boost_headroom_usd is not None:
                     snapshot["convex_boost_headroom_usd"] = round(
                         pool.convex_boost_headroom_usd, 2)
+
+            if pool.convex_fx is not None:
+                minted = pool.convex_fx["minted_fxn"]
+                clocks = pool.convex_fx["clocks"]
+                snapshot["convex_fx"] = {
+                    "net_apr_percent_range":
+                        minted["net_apr_percent_range"],
+                    "aggregate_net_apr_percent":
+                        minted["aggregate_net_apr_percent"],
+                    "ethereum_block": clocks["ethereum_block"],
+                    "completeness":
+                        pool.convex_fx["completeness"]["status"],
+                }
 
             # Append snapshot
             history["pools"][pool_id]["snapshots"].append(snapshot)

@@ -84,6 +84,10 @@ class PoolData:
     convex_pool_id: Optional[int] = None
     convex_boost: Optional[float] = None
     convex_boost_headroom_usd: Optional[float] = None
+    # Exact Convex f(x) forward FXN rate. Kept separate from ordinary Convex
+    # because f(x) does not use the Curve BaseRewardPool CRV/CVX drip ABI.
+    convex_fx: Optional[Dict] = None
+    convex_fx_enabled: bool = False
 
 
 # Network defaults shared by every upstream JSON API. Without a timeout a
@@ -453,6 +457,7 @@ class CurveTracker:
         self._onchain_degraded = set()
         # Set when a declared PegTracker price could not be resolved.
         self._pegtracker_degraded = False
+        self._convex_fx_degraded = False
         self.stakedao_api = StakeDAOAPI() if enable_stakedao else None
         self.beefy_api = BeefyAPI() if enable_beefy else None
         self.convex_api = ConvexAPI() if enable_convex else None
@@ -463,6 +468,9 @@ class CurveTracker:
         self._stakedao_cache = {}
         self._beefy_cache = {}
         self._convex_cache = {}
+        self._convex_fx_cache = {}
+        from convex_fx import ConvexFxReader
+        self.convex_fx_reader = ConvexFxReader()
 
     def _enrich_rewards_with_expiry(self, chain: str, rewards: List[Dict]) -> List[Dict]:
         """Attach on-chain period_finish/rate to each gauge reward stream.
@@ -577,6 +585,8 @@ class CurveTracker:
         # A missing PegTracker price means a non-$1 token could not be valued.
         if self._pegtracker_degraded:
             degraded.append("PegTrackerPrices")
+        if self._convex_fx_degraded:
+            degraded.append("ConvexFx")
         return degraded
 
 
@@ -905,7 +915,11 @@ class CurveTracker:
 
         return self._convex_cache[pool_address]
 
-    def get_pool_data(self, chain: str, pool_identifier: str, stakedao_enabled: bool = None, beefy_enabled: bool = None, convex_enabled: bool = None) -> Optional[PoolData]:
+    def get_pool_data(self, chain: str, pool_identifier: str,
+                      stakedao_enabled: bool = None,
+                      beefy_enabled: bool = None,
+                      convex_enabled: bool = None,
+                      convex_fx_enabled: bool = False) -> Optional[PoolData]:
         """Get comprehensive pool data by address or name"""
         # Check for manual pool data first (for chains not supported by Curve API)
         manual_pool = self._get_manual_pool_data(chain, pool_identifier)
@@ -1206,6 +1220,35 @@ class CurveTracker:
                         convex_boost_headroom_usd = self._headroom_usd(
                             derived, convex_tvl)
 
+        # Convex f(x) is an exact, separately qualified producer. Never fall
+        # through to the ordinary Convex Curve API: that API omits this pool
+        # and its BaseRewardPool ABI would describe a different reward route.
+        convex_fx = None
+        if convex_fx_enabled:
+            from convex_fx import ConvexFxError, FXSAVE_POOL
+            from onchain_rpc import RPCError
+
+            cache_key = pool_address.lower()
+            if cache_key not in self._convex_fx_cache:
+                try:
+                    if chain.lower() != 'ethereum' or cache_key != FXSAVE_POOL:
+                        raise ConvexFxError("unsupported Convex f(x) route")
+                    source = self.api._make_request(
+                        "getPools/ethereum/factory-stable-ng")
+                    lp = next((row for row in source.get('data', {}).get('poolData', [])
+                               if row.get('address', '').lower() == FXSAVE_POOL), {})
+                    self._convex_fx_cache[cache_key] = (
+                        self.convex_fx_reader.get_fxsave_rate(
+                            pool_tvl_usd=float(lp['usdTotal']),
+                            lp_total_supply_raw=int(lp['totalSupply']),
+                            lp_source_timestamp_ms=source['generatedTimeMs']))
+                except (ConvexFxError, RPCError, KeyError, TypeError, ValueError) as e:
+                    print(f"⚠️  Convex f(x) rate unavailable for "
+                          f"{pool_address}: {e}")
+                    self._convex_fx_degraded = True
+                    self._convex_fx_cache[cache_key] = None
+            convex_fx = self._convex_fx_cache[cache_key]
+
         return PoolData(
             name=pool.get('name', 'Unknown'),
             chain=chain,
@@ -1234,7 +1277,9 @@ class CurveTracker:
             convex_tvl=convex_tvl,
             convex_pool_id=convex_pool_id,
             convex_boost=convex_boost,
-            convex_boost_headroom_usd=convex_boost_headroom_usd
+            convex_boost_headroom_usd=convex_boost_headroom_usd,
+            convex_fx=convex_fx,
+            convex_fx_enabled=convex_fx_enabled,
         )
     
     def track_pools(self, pools: List[Dict[str, str]]) -> List[PoolData]:
@@ -1249,8 +1294,11 @@ class CurveTracker:
             stakedao_enabled = pool_info.get('stakedao_enabled', True)
             beefy_enabled = pool_info.get('beefy_enabled', True)
             convex_enabled = pool_info.get('convex_enabled', True)
+            convex_fx_enabled = pool_info.get('convex_fx_enabled', False)
 
-            pool_data = self.get_pool_data(chain, pool_id, stakedao_enabled, beefy_enabled, convex_enabled)
+            pool_data = self.get_pool_data(
+                chain, pool_id, stakedao_enabled, beefy_enabled,
+                convex_enabled, convex_fx_enabled)
             if pool_data:
                 results.append(pool_data)
 
